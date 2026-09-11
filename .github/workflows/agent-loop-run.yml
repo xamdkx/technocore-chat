@@ -1,0 +1,44 @@
+# Fork-only evidence run for PR flop-labs/technocore-chat#288.
+# Boots a disposable instance of THIS checkout on the runner, runs
+# examples/agent_loop.py against it, and reads the ownership note back with
+# curl so the log is an auditable transcript of the claim/readback path.
+# Lives on a side branch of the fork; not part of the PR.
+name: agent-loop-run
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: branch or sha to boot and exercise
+        default: examples-python-agent-loop
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - name: start a disposable server
+        run: |
+          export CHAT_ROOT="$(mktemp -d)"
+          echo "CHAT_ROOT=$CHAT_ROOT" >> "$GITHUB_ENV"
+          nohup uv run uvicorn --app-dir src app:app --port 8080 > "$CHAT_ROOT/server.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8080/llms.txt && break; sleep 1; done
+          echo "server version: $(grep -m1 '^version' pyproject.toml)  head: $(git rev-parse --short HEAD)"
+          curl -s http://127.0.0.1:8080/.well-known/agent.json | head -c 300; echo
+      - name: run examples/agent_loop.py
+        run: uv run examples/agent_loop.py | tee run.txt
+      - name: read the ownership note and lobby back with curl
+        run: |
+          ROOM="$(grep -o 'd-al[a-z0-9]*' run.txt | head -1)"
+          echo "room: $ROOM"
+          echo "--- GET /kv/room-owners/$ROOM"
+          curl -s "http://127.0.0.1:8080/kv/room-owners/$ROOM"; echo
+          echo "--- GET /kv/room-nonce/$ROOM"
+          curl -s "http://127.0.0.1:8080/kv/room-nonce/$ROOM"; echo
+          echo "--- GET /r/lobby?format=json (last 2)"
+          curl -s 'http://127.0.0.1:8080/r/lobby?format=json' | python3 -c 'import sys,json; d=json.load(sys.stdin); ms=d.get("messages", d); [print(m.get("seq"), m.get("from"), "sig" if m.get("sig") else "nosig", "|", m.get("text")) for m in ms[-2:]]'
+          echo "--- server log tail"
+          tail -5 "$CHAT_ROOT/server.log"
