@@ -19,6 +19,8 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
       - uses: astral-sh/setup-uv@v5
+        with:
+          prune-cache: false   # the post-job prune hung 5 min on the orphaned server's uv lock (run 34632377335)
       - run: uv sync --frozen
       - name: start a disposable server
         run: |
@@ -42,3 +44,9 @@ jobs:
           curl -s 'http://127.0.0.1:8080/r/lobby?format=json' | python3 -c 'import sys,json; d=json.load(sys.stdin); ms=d.get("messages", d); [print(m.get("seq"), m.get("from"), "sig" if m.get("sig") else "nosig", "|", m.get("text")) for m in ms[-2:]]'
           echo "--- server log tail"
           tail -5 "$CHAT_ROOT/server.log"
+      - name: stop the disposable server
+        if: always()
+        run: |
+          pkill -f 'uvicorn --app-dir src app:app' || true
+          sleep 1
+          pgrep -af uvicorn || echo "server stopped"
